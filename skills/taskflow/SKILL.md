@@ -94,5 +94,9 @@ missing item and have the user save that project's connection in TaskFlow.
    `list --archived` reads archived tasks; `history --project <project>` reads
    report/change events. These are read operations, not execution requests.
 
+The bridge also has `board`, `add` and `done`. They are for a personal assistant
+acting on the user's direct word about their own list. They are not a way for a
+coding agent to close a batch task: that stays claim and report, with evidence.
+
 This is a shared local skill. It grants no unattended scheduling, autonomous
 agent launch, Git push or deployment authority beyond the user's current scope.

@@ -14,7 +14,7 @@ Written from the source on 2026-12-22 (`task_manager.py`, `taskflow_agent.py`, `
 ## Actors
 
 - The user, through the desktop window.
-- Local agents that call `TaskFlowAgent.exe` on the user's request.
+- Local agents that call `TaskFlowAgent.exe` on the user's request: coding agents (claim, report) and a personal assistant (board, add, done).
 - Any other process of the same Windows user. It can already read and write the store; the bridge does not defend against it.
 - Other computers of the same user, through cloud sync.
 - Whoever wrote text that ends up in a title or note (pasted mail, web text). That text is untrusted.
@@ -43,9 +43,9 @@ Written from the source on 2026-12-22 (`task_manager.py`, `taskflow_agent.py`, `
 
 1. The bridge never runs code, starts an agent, publishes or deletes. It uses the network only for the user's own sync.
 2. Titles and notes are content. They never give permission for commands, other projects, secrets or publication.
-3. `claim_token` is returned only by `claim`; lists never contain it.
-4. Every write by an agent checks the current revision in the same transaction. A stale write is refused, never forced.
-5. A coding agent closes a task only with claim and report, with evidence. `needs_review` waits for the user.
+3. `claim_token` is returned only by `claim`; lists never contain it. `board`, `add` and `done` return an allowlist of fields without owner or local paths.
+4. Every change to an existing task by an agent checks the current revision in the same transaction. A stale write is refused, never forced.
+5. A coding agent closes a task only with claim and report, with evidence. `needs_review` waits for the user. `done` ticks a task on the user's direct word only, never reopens one and never takes a task from a running agent. The bridge cannot check who calls it.
 6. A failed sync never blocks or loses local work; it is reported as a warning.
 7. Bindings and settings never leave the computer. The refresh token is never written to the store, a file or a log.
 8. Only the Supabase publishable key is used; an `sb_secret_` key is refused.

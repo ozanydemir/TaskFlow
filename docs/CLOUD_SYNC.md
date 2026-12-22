@@ -33,7 +33,7 @@ Her görevin bir `revision` sayacı vardır ve bu sayaç bulutta bütün cihazla
 
 Silme ve arşivleme bulutta kalıcı silme değil işaret olarak tutulur; böylece silinen görev başka cihazdan geri gelmez. Silme ile eşzamanlı düzenleme çakışırsa silme kazanır; düzenleme geçmişe çakışma kaydı olarak yazılır.
 
-Agent sonucu, durum ve üstlenme alanları birlikte değerlendirilir; iki farklı üstlenme karışmaz. Yalnızca kaybedilen bir üstlenme çakışma kaydı oluşturmaz, kaybedilen sonuç oluşturur. Üstlenme ancak senkronla buluta ulaştığında diğer cihazlar için geçerlidir. Bu yüzden senkron açıkken agent bağlantı aracı `list` ve `claim` öncesinde eşitler; `claim`, `report` ve `publish` sonrasında değişikliği hemen gönderir. Başka bilgisayarda üstlenilmiş görevin revizyonu değiştiği için üstlenme reddedilir. İnternet yoksa yerel iş durmaz; sonuçta `sync_warnings` uyarısı döner.
+Agent sonucu, durum ve üstlenme alanları birlikte değerlendirilir; iki farklı üstlenme karışmaz. Yalnızca kaybedilen bir üstlenme çakışma kaydı oluşturmaz, kaybedilen sonuç oluşturur. Üstlenme ancak senkronla buluta ulaştığında diğer cihazlar için geçerlidir. Bu yüzden senkron açıkken agent bağlantı aracı `list` ve `claim` öncesinde eşitler; `claim`, `report` ve `publish` sonrasında değişikliği hemen gönderir. Kişisel asistan komutlarından `board` öncesinde, `add` ve `done` öncesinde ve sonrasında eşitler. Başka bilgisayarda üstlenilmiş görevin revizyonu değiştiği için üstlenme reddedilir. İnternet yoksa yerel iş durmaz; sonuçta `sync_warnings` uyarısı döner.
 
 ## Sunucu sözleşmesi
 

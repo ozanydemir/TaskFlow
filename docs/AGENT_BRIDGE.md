@@ -108,4 +108,26 @@ Kurulum, masaüstü uygulamasının yanına `TaskFlowAgent.exe` ekler. Python ku
 
 İki agent aynı görevi aynı anda üstlenemez. Görevi düzenlemeniz, yeniden sıraya almanız veya manuel tiklemeniz eski claim'i geçersiz kılar. Yanlış proje, yanlış depo, eski revision veya yanlış token içeren sonuç reddedilir. `completed` raporu boş doğrulama kaydıyla kabul edilmez. Doğrulama alanı agentın verdiği kanıttır; araç testleri kendi başına yeniden çalıştırmaz.
 
+## Kişisel asistan komutları
+
+`board`, `add` ve `done`, bu bilgisayarda komut çalıştırabilen bir kişisel asistan içindir: siz açıkça istediğinizde listenizi okur, görev ekler veya görevi tikler. Depo bağlantısı gerekmez. Kod görevlerini yürüten agentlar bu komutlarla görev kapatmaz; onlar `claim` ve `report` kullanır.
+
+```powershell
+# Türkçe karakterlerin doğru okunması için (Windows PowerShell 5.1).
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+.\TaskFlowAgent.exe board
+.\TaskFlowAgent.exe board --project 'Demo' --status needs_review
+.\TaskFlowAgent.exe add --project 'Demo' --title 'Yeni görev' --notes 'İsteğe bağlı not'
+
+# board veya add sonucundaki görev kimliği ve revision değerini kullanın.
+.\TaskFlowAgent.exe done --project 'Demo' --id '<id>' --revision 1
+```
+
+- `board` arşivlenmemiş görevleri bütün projelerden, projesiz olanlar dahil, okur ve proje başına sayıları verir. `--status` yazılmazsa tamamlanmamış görevler gelir. Üstlenme belirteci, agent adı ve yerel yollar çıktıda yer almaz.
+- `add` yalnızca var olan projeye ekler; proje oluşturmaz. Aynı projede aynı başlıklı açık görev varsa eklemez (çıkış kodu 2) ve o görevi `existing_task` alanında döndürür. Karşılaştırma baştaki ve sondaki boşlukları, büyük/küçük harfi ve i/ı farkını yok sayar. Bilerek ikinci kez eklemek için `--allow-duplicate` kullanın.
+- `done` görevi uygulamadaki tik gibi tamamlar ve hiçbir zaman geri açmaz: zaten tamamlanmış görev değişmez, `already_completed: true` ve çıkış kodu 0 döner. Revision değişmişse, görev arşivdeyse veya bir agent üzerinde çalışıyorsa reddeder. Projesiz görevler bu komutla tiklenmez.
+- Bulut senkronu açıksa `board` öncesinde, `add` ve `done` öncesinde ve sonrasında eşitlenir. Eşitleme başarısızsa yerel değişiklik kalır, `sync_warnings` uyarısı döner.
+- Geçmiş kaydında bu değişiklikler `via: bridge` ile işaretlenir. Silme, düzenleme, arşivleme ve proje oluşturma komutu yoktur.
+
 Bu sürüm yerel komut bağlantısını kullanır; MCP sunucusu içermez. Bağlantı aracı görev okur ve sonuç kaydeder, agent çalıştırmaz veya komut yürütmez.
