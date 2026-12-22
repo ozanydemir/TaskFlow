@@ -524,3 +524,42 @@ Not checked: the new UX changes on this PC by hand, and the status icon color.
 | dist_installer/TaskFlowSetup.exe | 62129475 | cc952b5d67555fcee3cbf0e56b2cec546aee34fc25954d37c328ee501a754779 |
 
 Not published: no tag or GitHub Release was created.
+
+## 2026-12-22: board, add and done for a personal assistant; quality gate
+
+Branch `ozi/asistan-koprusu-2026-12` from `origin/master` 538aefa. Not pushed, not
+merged, not installed, not released.
+
+- `aff7172` adds the quality gate (`ozi-gate.cmd`): compile check, the seven CI test
+  modules with a redirected `%APPDATA%`, gitleaks, and bandit and Semgrep on changed files.
+- `a45704d` adds `THREAT_MODEL.md`.
+- `6bb29bc` adds three bridge commands that need no repository binding: `board` (open
+  tasks of all projects), `add` (existing project only, refuses an open duplicate title)
+  and `done` (ticks like the app, never reopens). Existing commands are unchanged; `list`
+  on an unbound project still refuses. See docs/AGENT_BRIDGE.md.
+- The journal marks these changes with `via: bridge` inside the event payload and uses one
+  new event kind, `added`. No database schema, SQL or sync call changed. An older client
+  shows the raw word `added` in `TASKFLOW_HISTORY.md`.
+- `done` needs a project name, so a task without a project can be read but not ticked.
+
+Verification:
+- 90 tests passed before the change, 104 after (12 new bridge tests, 2 new cloud sync tests),
+  with QT_QPA_PLATFORM=offscreen and temporary stores. Removing one guard at a time (completed,
+  in progress, revision, sync before, sync after, i/ı folding) made tests fail in all six cases.
+- The previous release's sync code pulled the new task and events from MemoryServer, exported
+  the history and pushed its own change back; the new code read it. Not run against Supabase.
+- History scan: gitleaks found nothing in the 34 commits before this branch.
+- The built agent did add, refused duplicate, board, done, repeated done and board on a
+  temporary store through Windows PowerShell 5.1. Without `--db` it chose
+  `%APPDATA%\TaskFlow\data.sqlite3` (redirected to a temporary folder).
+- A read of a copy of a real store, with cloud sync removed from the copy, returned the seven
+  allowed fields only. No command, test or sync ran against the real store.
+- The desktop application and the setup were not rebuilt.
+
+| Artifact | Bytes | SHA256 |
+| --- | ---: | --- |
+| dist_agent/TaskFlowAgent.exe | 9139547 | 63ced1afceea440cc9b74850423f2c1b21b98e4902bc60062461d4de50496ef7 |
+
+Next: review and merge the branch, install the new agent, then check from the assistant's own
+session that `board` shows the same tasks as the app and that an added task appears in it. An
+app installed as a Windows package may see a redirected `%APPDATA%`.
