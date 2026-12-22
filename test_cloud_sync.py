@@ -186,6 +186,49 @@ class TestCloudSync(unittest.TestCase):
         self.assertEqual(len(claimed['sync_warnings']), 2)
         self.assertTrue(all(w.startswith('Bulut senkronu: Eşitlenemedi') for w in claimed['sync_warnings']))
 
+    def test_personal_commands_see_and_share_changes_across_computers(self):
+        a, b = self.store('a'), self.store('b')
+        self.sign_in(a)
+        a.add_project('Demo')
+        code, added = self.bridge(a, 'add', '--project', 'Demo', '--title', 'Ortak iş', '--notes', 'A notu')
+        self.assertEqual((code, added['sync_warnings']), (0, []), added)
+        # Computer B never synced before: the project, the duplicate and the task arrive first.
+        code, refused = self.bridge(b, 'add', '--project', 'Demo', '--title', 'ORTAK İŞ')
+        self.assertEqual(code, 2, refused)
+        self.assertEqual(refused['existing_task'], added['result'])
+        code, listed = self.bridge(b, 'board')
+        self.assertEqual(listed['result']['tasks'], [added['result']])
+        args = ('done', '--project', 'Demo', '--id', added['result']['id'], '--revision', '1')
+        code, done = self.bridge(b, *args)
+        self.assertEqual((code, done['result']['already_completed']), (0, False), done)
+        code, again = self.bridge(a, *args)
+        self.assertEqual((code, again['result']['already_completed'], again['result']['revision']), (0, True, 2), again)
+        events = TaskManager(a.db_file).get_history('Demo')
+        self.assertEqual([(e['kind'], e['via']) for e in events], [('added', 'bridge'), ('manual_completion', 'bridge')])
+
+    def test_personal_commands_keep_the_local_change_when_sync_fails(self):
+        a = self.store('a')
+        self.sign_in(a)
+        a.add_project('Demo')
+        online = self.backend
+
+        def offline(request, timeout):
+            raise urllib.error.URLError('no route')
+        self.backend = offline
+        code, listed = self.bridge(a, 'board')
+        self.assertEqual((code, len(listed['sync_warnings'])), (0, 1), listed)
+        code, added = self.bridge(a, 'add', '--project', 'Demo', '--title', 'Çevrimdışı')
+        self.assertEqual((code, len(added['sync_warnings'])), (0, 2), added)
+        code, done = self.bridge(a, 'done', '--project', 'Demo', '--id', added['result']['id'], '--revision', '1')
+        self.assertEqual((code, len(done['sync_warnings'])), (0, 2), done)
+        self.assertTrue(all(w.startswith('Bulut senkronu: Eşitlenemedi') for w in done['sync_warnings']))
+        self.assertTrue(TaskManager(a.db_file).tasks[0]['completed'])
+        self.backend = online
+        b = self.store('b')
+        self.assertEqual(self.service(a).run()['state'], 'ok')
+        self.assertEqual(self.service(b).run()['state'], 'ok')
+        self.assertTrue(TaskManager(b.db_file).tasks[0]['completed'])
+
     @unittest.skipUnless(os.name == 'nt', 'Windows Credential Manager')
     def test_windows_credential_round_trip(self):
         store = cloud_sync.WindowsCredentials()

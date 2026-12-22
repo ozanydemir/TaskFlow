@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
@@ -15,6 +16,14 @@ from pathlib import Path
 
 class TaskConflict(ValueError):
     """The task was edited, removed, or claimed by somebody else."""
+
+
+class ExistingTask(TaskConflict):
+    """Nothing was written because this task already is what the caller asked for."""
+
+    def __init__(self, message, task):
+        super().__init__(message)
+        self.task = task
 
 
 class TaskManager:
@@ -157,7 +166,7 @@ class TaskManager:
                     self._record_event(conn, task, 'imported_completion')
             conn.execute("INSERT INTO meta VALUES ('journal_initialized','1')")
 
-    def _record_event(self, conn, task, kind, result=None):
+    def _record_event(self, conn, task, kind, result=None, via=None):
         project_id = self._project_uid(conn, task.get('project'))
         snapshot = {k: copy.deepcopy(v) for k, v in task.items() if k not in {'claim_token', 'owner', 'history'}}
         if result is not None:
@@ -165,6 +174,8 @@ class TaskManager:
             snapshot.update(status=result['status'], completed=result['status'] == 'completed',
                             delivery=result.get('delivery', 'unspecified'))
         event = {'id': str(uuid.uuid4()), 'kind': kind, 'recorded_at': self._now(), 'task': snapshot}
+        if via:
+            event['via'] = via  # The payload is opaque to the server; older clients ignore the key.
         conn.execute('INSERT INTO task_events VALUES (?,?,?,?)',
                      (event['id'], project_id, task['id'], self._json(event)))
 
@@ -295,6 +306,53 @@ class TaskManager:
                 conn.execute('INSERT OR IGNORE INTO projects VALUES (?,?,NULL)', (project, position))
             position = conn.execute('SELECT COALESCE(MIN(position),0)-1 FROM tasks').fetchone()[0]
             conn.execute('INSERT INTO tasks VALUES (?,?,?)', (task['id'], position, self._json(task)))
+        self._after_write()
+        return task
+
+    @staticmethod
+    def _title_key(title):
+        # One key for i, ı, I and İ: Turkish and English capitalisation of the same title must match.
+        title = unicodedata.normalize('NFC', title.strip())
+        return title.replace('İ', 'i').replace('I', 'i').replace('ı', 'i').casefold()
+
+    def add_task_once(self, project, title, notes='', allow_duplicate=False, via=None):
+        """Add to an existing project; refuse a title that is already open there (a retried command)."""
+        title, notes = title.strip(), notes.strip()
+        if not title:
+            raise ValueError('Görev başlığı boş olamaz.')
+        task = self._normalise({'id': str(uuid.uuid4()), 'title': title, 'project': project, 'created_at': self._now(), 'completed': False})
+        if notes:
+            task['notes'] = notes
+        with self._connection(write=True) as conn:
+            if not conn.execute('SELECT 1 FROM projects WHERE name=?', (project,)).fetchone():
+                raise ValueError('TaskFlow projesi bulunamadı.')
+            if not allow_duplicate:
+                for payload, in conn.execute('SELECT payload FROM tasks ORDER BY position,id').fetchall():
+                    other = json.loads(payload)
+                    if (other.get('project') == project and not other.get('archived_at') and not other.get('completed')
+                            and self._title_key(other['title']) == self._title_key(title)):
+                        raise ExistingTask('Bu projede aynı başlıklı açık bir görev var; yeni görev eklenmedi.', other)
+            position = conn.execute('SELECT COALESCE(MIN(position),0)-1 FROM tasks').fetchone()[0]
+            conn.execute('INSERT INTO tasks VALUES (?,?,?)', (task['id'], position, self._json(task)))
+            self._record_event(conn, task, 'added', via=via)
+        self._after_write()
+        return task
+
+    def complete_task(self, project, task_id, revision, via=None):
+        """Tick one open task as the app does; unlike toggle_task it can never reopen one."""
+        with self._connection(write=True) as conn:
+            task = self._read_task(conn, task_id, project)
+            if task.get('archived_at'):
+                raise TaskConflict('Görev arşivlenmiş; değiştirilmedi.')
+            if task['status'] == 'completed':
+                raise ExistingTask('Görev zaten tamamlanmış; değiştirilmedi.', task)
+            if task['status'] == 'in_progress':
+                raise TaskConflict('Görev şu anda bir agent tarafından yürütülüyor; tamamlanmadı.')
+            if task['revision'] != revision:
+                raise TaskConflict('Görev değişti; güncel listeyi okuyup yeniden deneyin.')
+            task.update(status='completed', completed=True, completed_at=self._now(), revision=revision + 1)
+            self._write_task(conn, task)
+            self._record_event(conn, task, 'manual_completion', via=via)
         self._after_write()
         return task
 
@@ -656,7 +714,7 @@ class TaskManager:
         end = '<!-- taskflow-history:end ' + binding['project_id'] + ' -->'
         lines = [start, '## TaskFlow sonuç geçmişi', '',
                  '> Kalıcı sonuç kaydıdır. Arşivlemek veya görev silmek bu geçmişi silmez.', '']
-        kinds = {'report': 'Agent sonucu', 'imported_report': 'Önceki agent sonucu',
+        kinds = {'added': 'Görev eklendi', 'report': 'Agent sonucu', 'imported_report': 'Önceki agent sonucu',
                  'manual_completion': 'Manuel durum değişikliği', 'imported_completion': 'Önceki tamamlanma',
                  'archived': 'Arşivlendi', 'restored': 'Arşivden geri getirildi', 'published': 'Yayın doğrulandı',
                  'requeued': 'Tekrar sıraya alındı', 'deleted': 'Görev silindi',

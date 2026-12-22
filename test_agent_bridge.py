@@ -1,5 +1,7 @@
 """Integration checks use synthetic data and never touch the user's store or startup settings."""
+import contextlib
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -10,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
+import taskflow_agent
 from task_manager import TaskConflict, TaskManager
 from taskflow_agent import agent_prompt
 
@@ -239,6 +242,186 @@ class TestAgentBridge(unittest.TestCase):
         reported = invoke('report', *base, '--revision', str(claim['revision']), '--token', claim['claim_token'], '--status', 'completed', '--summary', 'Fixed', '--evidence', 'passed')
         self.assertEqual(reported.returncode, 0, reported.stderr)
         self.assertTrue(TaskManager(self.json).tasks[0]['completed'])
+
+    def cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = taskflow_agent.main(['--db', self.manager.db_file, *args])
+        return code, json.loads(out.getvalue() or err.getvalue())
+
+    def stored(self, task_id):
+        return next(t for t in TaskManager(self.json).tasks if t['id'] == task_id)
+
+    def change(self):
+        return TaskManager(self.json)._change
+
+    def test_board_reads_every_project_without_binding_secrets_or_paths(self):
+        self.bind()
+        self.manager.add_project('Unbound')
+        claimed = self.manager.add_task('Claimed', 'Demo')
+        self.manager.edit_notes(claimed['id'], 'Demo note')
+        claim = self.claim(self.stored(claimed['id']))
+        loose = self.manager.add_task('Loose')
+        waiting = self.manager.add_task('Waiting', 'Unbound')
+        finished = self.manager.add_task('Finished', 'Unbound')
+        self.manager.toggle_task(finished['id'])
+        archived = self.manager.add_task('Archived', 'Demo')
+        self.manager.toggle_task(archived['id'])
+        self.manager.archive_completed('Demo')
+        before = self.change()
+        code, output = self.cli('board')
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output['sync_warnings'], [])
+        tasks = {t['id']: t for t in output['result']['tasks']}
+        self.assertEqual(set(tasks), {claimed['id'], loose['id'], waiting['id']})
+        for task in tasks.values():
+            self.assertEqual(set(task), {'id', 'project', 'title', 'notes', 'status', 'created_at', 'revision'})
+        self.assertEqual((tasks[claimed['id']]['notes'], tasks[claimed['id']]['status'], tasks[claimed['id']]['revision']),
+                         ('Demo note', 'in_progress', claim['revision']))
+        self.assertIsNone(tasks[loose['id']]['project'])
+        text = json.dumps(output, ensure_ascii=False)
+        for secret in (claim['claim_token'], 'test-session', self.root.name):
+            self.assertNotIn(secret, text)
+        counts = {p['project']: (p['open'], p['by_status']) for p in output['result']['projects']}
+        self.assertEqual(counts, {'Demo': (1, {'in_progress': 1}), 'Unbound': (1, {'pending': 1, 'completed': 1}),
+                                  None: (1, {'pending': 1})})
+        self.assertEqual(self.change(), before)
+
+    def test_board_filters_by_project_and_status(self):
+        self.manager.add_project('Other')
+        done = self.manager.add_task('Finished', 'Other')
+        self.manager.toggle_task(done['id'])
+        self.manager.add_task('Open', 'Other')
+        self.manager.add_task('Elsewhere', 'Demo')
+        _, output = self.cli('board', '--project', 'Other')
+        self.assertEqual([t['title'] for t in output['result']['tasks']], ['Open'])
+        self.assertEqual([p['project'] for p in output['result']['projects']], ['Other'])
+        _, output = self.cli('board', '--status', 'completed')
+        self.assertEqual([t['id'] for t in output['result']['tasks']], [done['id']])
+        code, output = self.cli('board', '--project', 'other')
+        self.assertEqual(code, 2)
+        self.assertIn('Demo, Other', output['error'])
+
+    def test_unbound_project_still_refuses_the_existing_commands(self):
+        self.manager.add_task('Task', 'Demo')
+        for command in ('list', 'history', 'export'):
+            code, output = self.cli(command, '--project', 'Demo')
+            self.assertEqual((code, output), (2, {'error': 'Önce TaskFlow proje menüsünden agent bağlantısını kurun.'}))
+
+    def test_personal_round_trip_on_an_unbound_project(self):
+        code, output = self.cli('add', '--project', 'Demo', '--title', '  Süt al  ', '--notes', ' iki kutu ')
+        self.assertEqual(code, 0, output)
+        added = output['result']
+        self.assertEqual((added['title'], added['notes'], added['project'], added['status'], added['revision']),
+                         ('Süt al', 'iki kutu', 'Demo', 'pending', 1))
+        self.assertEqual(self.cli('board')[1]['result']['tasks'], [added])
+        code, output = self.cli('done', '--project', 'Demo', '--id', added['id'], '--revision', '1')
+        self.assertEqual(code, 0, output)
+        self.assertEqual((output['result']['status'], output['result']['revision'], output['result']['already_completed']),
+                         ('completed', 2, False))
+        self.assertEqual(self.cli('board')[1]['result']['tasks'], [])
+        events = TaskManager(self.json).get_history('Demo')
+        self.assertEqual([(e['kind'], e['via']) for e in events], [('added', 'bridge'), ('manual_completion', 'bridge')])
+
+    def test_done_writes_the_same_fields_as_the_tick_in_the_app(self):
+        ticked, bridged = self.manager.add_task('Tick', 'Demo'), self.manager.add_task('Bridge', 'Demo')
+        self.manager.toggle_task(ticked['id'])
+        self.assertEqual(self.cli('done', '--project', 'Demo', '--id', bridged['id'], '--revision', '1')[0], 0)
+        ignore = {'id', 'title', 'created_at', 'completed_at'}
+        first, second = self.stored(ticked['id']), self.stored(bridged['id'])
+        self.assertEqual(set(first), set(second))
+        self.assertEqual({k: v for k, v in first.items() if k not in ignore},
+                         {k: v for k, v in second.items() if k not in ignore})
+
+    def test_add_never_creates_a_project_or_an_empty_task(self):
+        before = self.change()
+        for project in ('Missing', 'demo', 'Tümü', ''):
+            code, output = self.cli('add', '--project', project, '--title', 'Task')
+            self.assertEqual(code, 2)
+            self.assertIn('Mevcut projeler: Demo', output['error'])
+        code, output = self.cli('add', '--project', 'Demo', '--title', '   ')
+        self.assertEqual((code, output), (2, {'error': 'Görev başlığı boş olamaz.'}))
+        with self.assertRaises(ValueError):
+            self.manager.add_task_once('Missing', 'Task')
+        manager = TaskManager(self.json)
+        self.assertEqual((manager.projects, manager.tasks, manager._change), (['Demo'], [], before))
+
+    def test_add_refuses_an_open_duplicate_unless_allowed(self):
+        self.manager.add_project('Other')
+        first = self.manager.add_task('IŞIK İçin ilk iş', 'Demo')
+        for title in ('IŞIK İçin ilk iş', '  ışık için ilk iş ', 'IŞIK İÇİN İLK İŞ', 'ışık I\u0307çin ilk iş'):
+            code, output = self.cli('add', '--project', 'Demo', '--title', title)
+            self.assertEqual(code, 2, title)
+            self.assertEqual(output['existing_task']['id'], first['id'])
+        self.assertEqual(len(TaskManager(self.json).tasks), 1)
+        self.assertEqual(self.cli('add', '--project', 'Other', '--title', 'IŞIK İçin ilk iş')[0], 0)
+        code, output = self.cli('add', '--project', 'Demo', '--title', 'IŞIK İçin ilk iş', '--allow-duplicate')
+        self.assertEqual(code, 0, output)
+        self.assertNotEqual(output['result']['id'], first['id'])
+        # A finished task does not block the same title.
+        single = self.manager.add_task('Weekly', 'Demo')
+        self.manager.toggle_task(single['id'])
+        self.assertEqual(self.cli('add', '--project', 'Demo', '--title', 'Weekly')[0], 0)
+
+    def test_parallel_retries_add_one_task(self):
+        managers = [TaskManager(self.json) for _ in range(4)]
+        def add(manager):
+            try:
+                return manager.add_task_once('Demo', 'Retry')
+            except TaskConflict:
+                return None
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(add, managers))
+        self.assertEqual(sum(r is not None for r in results), 1)
+        self.assertEqual(len(TaskManager(self.json).tasks), 1)
+
+    def test_done_twice_never_reopens_or_writes(self):
+        task = self.manager.add_task('Task', 'Demo')
+        args = ('done', '--project', 'Demo', '--id', task['id'], '--revision')
+        self.assertEqual(self.cli(*args, '1')[0], 0)
+        first, change = self.stored(task['id']), self.change()
+        for revision in ('1', '2'):
+            code, output = self.cli(*args, revision)
+            self.assertEqual(code, 0, output)
+            self.assertTrue(output['result']['already_completed'])
+            self.assertIn('zaten tamamlanmış', output['result']['message'])
+        self.assertEqual((self.stored(task['id']), self.change()), (first, change))
+        self.assertEqual(len(TaskManager(self.json).get_history('Demo')), 1)
+
+    def test_done_refuses_stale_claimed_archived_and_foreign_tasks(self):
+        self.manager.add_project('Other')
+        stale, claimed, archived = (self.manager.add_task(name, 'Demo') for name in ('Stale', 'Claimed', 'Archived'))
+        self.manager.edit_notes(stale['id'], 'Changed in the app')
+        claim = self.claim(claimed)
+        self.manager.toggle_task(archived['id'])
+        self.manager.archive_completed('Demo')
+        tasks, change = TaskManager(self.json).tasks, self.change()
+        cases = [('Demo', stale['id'], 1, 'değişti'), ('Demo', claimed['id'], claim['revision'], 'agent'),
+                 ('Demo', archived['id'], 3, 'arşivlenmiş'), ('Other', stale['id'], 2, 'ait değil'),
+                 ('Demo', 'missing', 1, 'bulunamadı')]
+        for project, task_id, revision, text in cases:
+            code, output = self.cli('done', '--project', project, '--id', task_id, '--revision', str(revision))
+            self.assertEqual(code, 2, output)
+            self.assertIn(text, output['error'])
+        self.assertEqual((TaskManager(self.json).tasks, self.change()), (tasks, change))
+        self.assertEqual(self.report(claim)['status'], 'completed')
+
+    def test_done_accepts_review_and_blocked_tasks_and_keeps_the_report(self):
+        for status in ('needs_review', 'blocked'):
+            task = self.report(self.claim(self.manager.add_task(status, 'Demo')), status=status)
+            code, output = self.cli('done', '--project', 'Demo', '--id', task['id'], '--revision', str(task['revision']))
+            self.assertEqual(code, 0, output)
+            stored = self.stored(task['id'])
+            self.assertTrue(stored['completed'])
+            self.assertEqual(stored['result']['summary'], 'Demo fix')
+
+    def test_bridge_changes_reach_the_projection_of_a_bound_project(self):
+        self.bind()
+        added = self.cli('add', '--project', 'Demo', '--title', 'Mirror')[1]['result']
+        self.assertIn('- [ ] Mirror', (self.brain / 'TODO.md').read_text(encoding='utf-8'))
+        self.cli('done', '--project', 'Demo', '--id', added['id'], '--revision', '1')
+        self.assertIn('- [x] Mirror', (self.brain / 'TODO.md').read_text(encoding='utf-8'))
+        self.assertIn('Görev eklendi', (self.brain / 'TASKFLOW_HISTORY.md').read_text(encoding='utf-8'))
 
     def test_installer_copies_both_tools_without_touching_user_data(self):
         import installer
