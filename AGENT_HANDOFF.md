@@ -527,8 +527,9 @@ Not published: no tag or GitHub Release was created.
 
 ## 2026-12-22: board, add and done for a personal assistant; quality gate
 
-Branch `ozi/asistan-koprusu-2026-12` from `origin/master` 538aefa. Not pushed, not
-merged, not installed, not released.
+Branch `ozi/asistan-koprusu-2026-12` from `origin/master` 538aefa. Merged into `master` and
+pushed on 2026-12-26. The agent below was installed on one computer on 2026-12-22. Not released:
+no tag or GitHub Release.
 
 - `aff7172` adds the quality gate (`ozi-gate.cmd`): compile check, the seven CI test
   modules with a redirected `%APPDATA%`, gitleaks, and bandit and Semgrep on changed files.
@@ -560,6 +561,8 @@ Verification:
 | --- | ---: | --- |
 | dist_agent/TaskFlowAgent.exe | 9139547 | 63ced1afceea440cc9b74850423f2c1b21b98e4902bc60062461d4de50496ef7 |
 
-Next: review and merge the branch, install the new agent, then check from the assistant's own
-session that `board` shows the same tasks as the app and that an added task appears in it. An
-app installed as a Windows package may see a redirected `%APPDATA%`.
+Checked on 2026-12-22 from the assistant's own session: `add` and `done` changed the store the
+desktop app uses.
+
+Next: install the new agent on the other computers. An app installed as a Windows package may see
+a redirected `%APPDATA%`.
